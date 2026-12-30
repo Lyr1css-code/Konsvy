@@ -28,6 +28,13 @@ class _HelpSheet extends StatelessWidget {
                     ?.copyWith(fontWeight: FontWeight.w800)),
             const SizedBox(height: 14),
             const _HelpItem(
+              icon: Icons.lightbulb_outline,
+              title: 'Лекция по теме',
+              text:
+                  'Нет конспекта? Выберите «По теме» и введите тему — '
+                  'ИИ сам составит материал, карточки и тест.',
+            ),
+            const _HelpItem(
               icon: Icons.photo_library_outlined,
               title: 'Фото и текст',
               text:

@@ -578,8 +578,8 @@ class _LecturesTab extends StatelessWidget {
                       ?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(height: 8),
               Text(
-                'Загрузите конспект или вставьте текст лекции — '
-                'я разберу его в карточки и составлю тест.',
+                'Загрузите конспект, вставьте текст или введите тему — '
+                'я разберу материал в карточки и составлю тест.',
                 textAlign: TextAlign.center,
                 style: Theme.of(context)
                     .textTheme
