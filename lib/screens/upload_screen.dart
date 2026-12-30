@@ -22,6 +22,7 @@ class UploadScreen extends StatefulWidget {
 class _UploadScreenState extends State<UploadScreen> {
   final _textController = TextEditingController();
   final _topicController = TextEditingController();
+  final _notesController = TextEditingController();
 
   /// true — режим «по теме»: материал пишет сама модель.
   bool _byTopic = false;
@@ -69,6 +70,7 @@ class _UploadScreenState extends State<UploadScreen> {
   void dispose() {
     _textController.dispose();
     _topicController.dispose();
+    _notesController.dispose();
     _statusTimer?.cancel();
     super.dispose();
   }
@@ -242,6 +244,12 @@ class _UploadScreenState extends State<UploadScreen> {
         images: _byTopic ? const [] : List.of(_images),
         googleSearch: _googleSearch,
         topic: _byTopic ? _topicController.text.trim() : '',
+        notes: _byTopic ? _notesController.text.trim() : '',
+        onStage: (stage) {
+          if (!mounted) return;
+          _stopStatusRotation();
+          setState(() => _status = stage);
+        },
       );
       if (!mounted) return;
       final saved = SavedLecture(
@@ -395,6 +403,20 @@ class _UploadScreenState extends State<UploadScreen> {
               onSubmitted: (_) {
                 if (_canAnalyze) _analyze();
               },
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _notesController,
+              enabled: !_loading,
+              minLines: 1,
+              maxLines: 3,
+              textInputAction: TextInputAction.newline,
+              decoration: const InputDecoration(
+                labelText: 'Уточнения (необязательно)',
+                hintText: 'Например: упор на даты, объяснить как для '
+                    'первокурсника',
+                border: OutlineInputBorder(),
+              ),
             ),
             const SizedBox(height: 10),
             Row(
