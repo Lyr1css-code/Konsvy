@@ -102,4 +102,29 @@ void main() {
       expect(cleanJsonResponse(' {"a":1} '), '{"a":1}');
     });
   });
+
+  group('isMalformedFunctionCall', () {
+    test('распознаёт finishReason MALFORMED_FUNCTION_CALL', () {
+      final body = _body(const [], finishReason: 'MALFORMED_FUNCTION_CALL');
+      expect(GeminiService.isMalformedFunctionCall(body), isTrue);
+    });
+
+    test('распознаёт ошибку прокси-воркера EMPTY_RESPONSE', () {
+      final body = jsonEncode({
+        'code': 'EMPTY_RESPONSE',
+        'finish_reason': 'MALFORMED_FUNCTION_CALL',
+      });
+      expect(GeminiService.isMalformedFunctionCall(body), isTrue);
+    });
+
+    test('обычный ответ и другие причины — false', () {
+      expect(GeminiService.isMalformedFunctionCall(_body([{'text': 'ok'}])),
+          isFalse);
+      expect(
+        GeminiService.isMalformedFunctionCall(
+            _body(const [], finishReason: 'MAX_TOKENS')),
+        isFalse,
+      );
+    });
+  });
 }
