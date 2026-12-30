@@ -66,7 +66,7 @@ class ProxyService {
             'images': imagesPayload,
           }),
         )
-        .timeout(const Duration(seconds: 120));
+        .timeout(aiRequestTimeout);
 
     String? providerUsed;
     String? modelUsed;
@@ -105,8 +105,8 @@ class ProxyService {
           resp = await send(currentUpstream);
         } on TimeoutException {
           throw GeminiException(
-              'Сервер не ответил за 120 секунд. Возможно, лекция слишком '
-              'большая — попробуйте файл покороче.',
+              'Сервер не ответил вовремя (${aiRequestTimeout.inSeconds} сек). '
+              'Возможно, лекция слишком большая — попробуйте файл покороче.',
               isNetwork: true);
         } catch (e) {
           if (isSocketError(e)) {
