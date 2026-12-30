@@ -140,11 +140,13 @@ class GeminiService {
             isNetwork: true);
       }
 
-      // Если ключ/тариф не поддерживает Google Search (400/429),
+      // Если ключ/тариф не поддерживает Google Search (400/429) или модель
+      // не смогла совместить поиск с JSON-ответом (MALFORMED_FUNCTION_CALL),
       // делаем один повтор без tools, чтобы разбор не падал.
-      if (resp.statusCode != 200 &&
-          currentPayload.containsKey('tools') &&
-          (resp.statusCode == 400 || resp.statusCode == 429)) {
+      if (currentPayload.containsKey('tools') &&
+          (resp.statusCode == 400 ||
+              resp.statusCode == 429 ||
+              isMalformedFunctionCall(resp.body))) {
         currentPayload = Map.of(currentPayload)..remove('tools');
         continue;
       }
@@ -158,6 +160,12 @@ class GeminiService {
     return parseResponseBody(resp.body)
         .withProvider(AiProvider.gemini.id, model);
   }
+
+  /// true, если модель не смогла совместить Google Search с JSON-ответом
+  /// (`finishReason: MALFORMED_FUNCTION_CALL`). Тело может быть как сырым
+  /// ответом Gemini, так и ошибкой прокси-воркера (`EMPTY_RESPONSE`).
+  static bool isMalformedFunctionCall(String body) =>
+      body.contains('MALFORMED_FUNCTION_CALL');
 
   /// Разбирает JSON-тело ответа Gemini generateContent.
   /// Используется и прямыми запросами, и через прокси-воркер.

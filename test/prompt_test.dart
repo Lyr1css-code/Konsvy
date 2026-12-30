@@ -5,9 +5,9 @@ import 'package:lecture_tutor/storage.dart';
 void main() {
   group('targetTopicCardCount', () {
     test('растёт вместе с числом вопросов', () {
-      expect(targetTopicCardCount(5), 8);
-      expect(targetTopicCardCount(10), 10);
-      expect(targetTopicCardCount(15), 14);
+      expect(targetTopicCardCount(5), 6);
+      expect(targetTopicCardCount(10), 8);
+      expect(targetTopicCardCount(15), 10);
     });
   });
 
@@ -41,6 +41,18 @@ void main() {
 
       expect(without, isNot(contains('Google Search')));
       expect(withGrounding, contains('Google Search'));
+    });
+
+    test('просит лаконичность, чтобы уложиться в лимит времени', () {
+      final prompt = buildTopicPrompt(
+        topic: 'фотосинтез',
+        quizCount: 10,
+        style: ExplainStyle.simple,
+      );
+
+      expect(prompt, contains('Пиши лаконично'));
+      expect(prompt, contains('2–4 коротких предложения'));
+      expect(prompt, contains('15–25 секунд'));
     });
   });
 

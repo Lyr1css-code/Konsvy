@@ -121,11 +121,14 @@ class ProxyService {
             isNetwork: true);
       }
 
-      // Если ключ/тариф Gemini не поддерживает Google Search (400/429),
-      // делаем один повтор без tools, чтобы разбор не падал.
-      if (resp.statusCode != 200 &&
-          currentUpstream.containsKey('tools') &&
-          (resp.statusCode == 400 || resp.statusCode == 429)) {
+      // Если ключ/тариф Gemini не поддерживает Google Search (400/429) или
+      // модель не смогла совместить поиск с JSON-ответом
+      // (MALFORMED_FUNCTION_CALL), делаем один повтор без tools, чтобы
+      // разбор не падал.
+      if (currentUpstream.containsKey('tools') &&
+          (resp.statusCode == 400 ||
+              resp.statusCode == 429 ||
+              GeminiService.isMalformedFunctionCall(resp.body))) {
         currentUpstream = Map.of(currentUpstream)..remove('tools');
         continue;
       }
