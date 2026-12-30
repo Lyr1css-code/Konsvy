@@ -6,8 +6,8 @@ void main() {
   group('targetTopicCardCount', () {
     test('растёт вместе с числом вопросов', () {
       expect(targetTopicCardCount(5), 6);
-      expect(targetTopicCardCount(10), 8);
-      expect(targetTopicCardCount(15), 10);
+      expect(targetTopicCardCount(10), 9);
+      expect(targetTopicCardCount(15), 12);
     });
   });
 
@@ -43,16 +43,44 @@ void main() {
       expect(withGrounding, contains('Google Search'));
     });
 
-    test('просит лаконичность, чтобы уложиться в лимит времени', () {
+    test('на 5 вопросах просит лаконичность', () {
       final prompt = buildTopicPrompt(
         topic: 'фотосинтез',
-        quizCount: 10,
+        quizCount: 5,
         style: ExplainStyle.simple,
       );
 
       expect(prompt, contains('Пиши лаконично'));
       expect(prompt, contains('2–4 коротких предложения'));
       expect(prompt, contains('15–25 секунд'));
+      expect(prompt, isNot(contains('развёрнуто и структурно')));
+    });
+
+    test('на 10 и 15 вопросах просит подробную лекцию', () {
+      for (final count in [10, 15]) {
+        final prompt = buildTopicPrompt(
+          topic: 'фотосинтез',
+          quizCount: count,
+          style: ExplainStyle.simple,
+        );
+
+        expect(prompt, contains('полную, но структурированную лекцию'));
+        expect(prompt, contains('развёрнуто и структурно'));
+        expect(prompt, contains('не сокращай её ради краткости'));
+        expect(prompt, isNot(contains('2–4 коротких предложения')));
+      }
+    });
+
+    test('подробный стиль «экзамен» включает подробную лекцию и на 5 вопросах',
+        () {
+      final prompt = buildTopicPrompt(
+        topic: 'фотосинтез',
+        quizCount: 5,
+        style: ExplainStyle.exam,
+      );
+
+      expect(prompt, contains('развёрнуто и структурно'));
+      expect(prompt, isNot(contains('2–4 коротких предложения')));
     });
   });
 
