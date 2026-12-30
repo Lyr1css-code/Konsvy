@@ -21,6 +21,10 @@ class UploadScreen extends StatefulWidget {
 
 class _UploadScreenState extends State<UploadScreen> {
   final _textController = TextEditingController();
+  final _topicController = TextEditingController();
+
+  /// true — режим «по теме»: материал пишет сама модель.
+  bool _byTopic = false;
   String? _fileName;
   String? _fileExt;
   int? _fileSize;
@@ -40,11 +44,17 @@ class _UploadScreenState extends State<UploadScreen> {
   Timer? _statusTimer;
   int _statusStep = 0;
 
-  static const _statusSteps = [
-    'Анализируем лекцию…',
-    'Выделяем главную теорию…',
-    'Готовим тест…',
-  ];
+  List<String> get _statusSteps => _byTopic
+      ? const [
+          'Составляем лекцию по теме…',
+          'Выделяем главную теорию…',
+          'Готовим тест…',
+        ]
+      : const [
+          'Анализируем лекцию…',
+          'Выделяем главную теорию…',
+          'Готовим тест…',
+        ];
 
   @override
   void initState() {
@@ -58,16 +68,22 @@ class _UploadScreenState extends State<UploadScreen> {
   @override
   void dispose() {
     _textController.dispose();
+    _topicController.dispose();
     _statusTimer?.cancel();
     super.dispose();
   }
 
   String get _manualText => _textController.text.trim();
-  String get _sourceName =>
-      _fileName ??
-      (_images.isNotEmpty
-          ? 'Фото конспекта (${_images.length} стр.)'
-          : (_manualText.isNotEmpty ? 'Вставленный текст' : ''));
+  String get _sourceName {
+    if (_byTopic) {
+      final topic = _topicController.text.trim();
+      return topic.isEmpty ? '' : 'Тема: $topic';
+    }
+    return _fileName ??
+        (_images.isNotEmpty
+            ? 'Фото конспекта (${_images.length} стр.)'
+            : (_manualText.isNotEmpty ? 'Вставленный текст' : ''));
+  }
 
   /// При фото ручной текст уходит как дополнительный контекст к страницам.
   String get _sourceText =>
@@ -75,10 +91,11 @@ class _UploadScreenState extends State<UploadScreen> {
 
   bool get _hasPhotos => _images.isNotEmpty;
 
-  bool get _canAnalyze =>
-      !_loading &&
-      _sourceName.isNotEmpty &&
-      (_hasPhotos || _sourceText.isNotEmpty);
+  bool get _canAnalyze {
+    if (_loading) return false;
+    if (_byTopic) return _topicController.text.trim().isNotEmpty;
+    return _sourceName.isNotEmpty && (_hasPhotos || _sourceText.isNotEmpty);
+  }
 
   void _startStatusRotation() {
     _statusStep = 0;
@@ -219,11 +236,12 @@ class _UploadScreenState extends State<UploadScreen> {
     try {
       final result = await AiService.analyze(
         settings: _settings,
-        lectureText: _sourceText,
+        lectureText: _byTopic ? '' : _sourceText,
         sourceName: _sourceName,
         quizCount: _quizCount,
-        images: List.of(_images),
+        images: _byTopic ? const [] : List.of(_images),
         googleSearch: _googleSearch,
+        topic: _byTopic ? _topicController.text.trim() : '',
       );
       if (!mounted) return;
       final saved = SavedLecture(
@@ -345,6 +363,61 @@ class _UploadScreenState extends State<UploadScreen> {
     );
   }
 
+  /// Ввод темы: материал по ней составляет сама модель.
+  Widget _topicSection(ThemeData theme) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.lightbulb_outline,
+                    size: 18, color: theme.colorScheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text('Тема лекции', style: theme.textTheme.titleSmall),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _topicController,
+              enabled: !_loading,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(
+                hintText: 'Например: фотосинтез, законы Ньютона, '
+                    'теория вероятностей',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) {
+                if (_canAnalyze) _analyze();
+              },
+            ),
+            const SizedBox(height: 10),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.info_outline, size: 14, color: theme.hintColor),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'ИИ составит лекцию по теме и разложит её в карточки и '
+                    'тест. Чем конкретнее тема, тем точнее материал.',
+                    style: theme.textTheme.bodySmall
+                        ?.copyWith(color: theme.hintColor),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -354,191 +427,220 @@ class _UploadScreenState extends State<UploadScreen> {
           child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
         children: [
-          // --- Зона загрузки файла ---
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: _loading ? null : _pickFile,
-                    icon: const Icon(Icons.upload_file_outlined),
-                    label: const Text('Выбрать файл или фото (.txt, .pdf, '
-                        '.docx, .jpg, .png, .webp)'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(52),
-                      side: BorderSide(color: theme.colorScheme.outlineVariant),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14)),
-                    ),
-                  ),
-                  if (_fileName != null) ...[
-                    const SizedBox(height: 14),
-                    Divider(color: theme.dividerColor, height: 1),
-                    const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        Container(
-                          width: 44,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.primary
-                                .withValues(alpha: 0.10),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Icon(_fileIcon(_fileExt),
-                              color: theme.colorScheme.primary),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(_fileName!,
-                                  style: theme.textTheme.bodyMedium
-                                      ?.copyWith(fontWeight: FontWeight.w600),
-                                  overflow: TextOverflow.ellipsis),
-                              Text(
-                                [
-                                  if (_fileExt != null) _fileExt!.toUpperCase(),
-                                  _fmtSize(_fileSize),
-                                  if (_pickedText != null)
-                                    '${_pickedText!.length} символов',
-                                ].where((s) => s.isNotEmpty).join(' · '),
-                                style: theme.textTheme.bodySmall
-                                    ?.copyWith(color: theme.hintColor),
-                              ),
-                            ],
-                          ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close, size: 18),
-                          onPressed: () => setState(() {
-                            _pickedText = null;
-                            _fileName = null;
-                            _fileExt = null;
-                            _fileSize = null;
-                            _truncated = false;
-                          }),
-                        ),
-                      ],
-                    ),
-                    if (_truncated)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: Text(
-                          'Текст обрезан до $maxTextLength символов — этого '
-                          'хватит для качественного разбора.',
-                          style: theme.textTheme.bodySmall
-                              ?.copyWith(color: Colors.orange.shade700),
-                        ),
-                      ),
-                  ],
-                ],
+          // --- Режим: готовый материал или тема от пользователя ---
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(
+                value: false,
+                icon: Icon(Icons.upload_file_outlined),
+                label: Text('Материал'),
               ),
-            ),
+              ButtonSegment(
+                value: true,
+                icon: Icon(Icons.lightbulb_outline),
+                label: Text('По теме'),
+              ),
+            ],
+            selected: {_byTopic},
+            onSelectionChanged: _loading
+                ? null
+                : (selection) => setState(() {
+                      _byTopic = selection.first;
+                      _error = null;
+                      _status = '';
+                    }),
           ),
           const SizedBox(height: 16),
-          // --- Фото страниц лекции ---
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.photo_library_outlined,
-                          size: 18, color: theme.colorScheme.primary),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text('Фото страниц лекции',
-                            style: theme.textTheme.titleSmall),
-                      ),
-                      if (_images.isNotEmpty)
-                        Text('${_images.length} стр.',
-                            style: theme.textTheme.bodySmall
-                                ?.copyWith(color: theme.hintColor)),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  if (_images.isEmpty)
+          if (_byTopic)
+            _topicSection(theme)
+          else ...[
+              // --- Зона загрузки файла ---
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
                     OutlinedButton.icon(
-                      onPressed: _loading ? null : _addPhotos,
-                      icon: const Icon(Icons.add_photo_alternate_outlined),
-                      label: const Text('Выбрать фото (.jpg, .png, .webp — '
-                          'можно несколько)'),
+                      onPressed: _loading ? null : _pickFile,
+                      icon: const Icon(Icons.upload_file_outlined),
+                      label: const Text('Выбрать файл или фото (.txt, .pdf, '
+                          '.docx, .jpg, .png, .webp)'),
                       style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(48),
-                        side:
-                            BorderSide(color: theme.colorScheme.outlineVariant),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
-                      ),
-                    )
-                  else ...[
-                    for (var i = 0; i < _images.length; i++)
-                      _photoTile(i, theme),
-                    const SizedBox(height: 6),
-                    OutlinedButton.icon(
-                      onPressed: _loading ? null : _addPhotos,
-                      icon: const Icon(Icons.add),
-                      label: const Text('Добавить ещё фото'),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(44),
-                        side:
-                            BorderSide(color: theme.colorScheme.outlineVariant),
+                        minimumSize: const Size.fromHeight(52),
+                        side: BorderSide(color: theme.colorScheme.outlineVariant),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(14)),
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(Icons.info_outline,
-                            size: 14, color: theme.hintColor),
-                        const SizedBox(width: 6),
-                        Expanded(
+                    if (_fileName != null) ...[
+                      const SizedBox(height: 14),
+                      Divider(color: theme.dividerColor, height: 1),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: theme.colorScheme.primary
+                                  .withValues(alpha: 0.10),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(_fileIcon(_fileExt),
+                                color: theme.colorScheme.primary),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(_fileName!,
+                                    style: theme.textTheme.bodyMedium
+                                        ?.copyWith(fontWeight: FontWeight.w600),
+                                    overflow: TextOverflow.ellipsis),
+                                Text(
+                                  [
+                                    if (_fileExt != null) _fileExt!.toUpperCase(),
+                                    _fmtSize(_fileSize),
+                                    if (_pickedText != null)
+                                      '${_pickedText!.length} символов',
+                                  ].where((s) => s.isNotEmpty).join(' · '),
+                                  style: theme.textTheme.bodySmall
+                                      ?.copyWith(color: theme.hintColor),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: () => setState(() {
+                              _pickedText = null;
+                              _fileName = null;
+                              _fileExt = null;
+                              _fileSize = null;
+                              _truncated = false;
+                            }),
+                          ),
+                        ],
+                      ),
+                      if (_truncated)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 10),
                           child: Text(
-                            'Распознавание с фото может работать неточно '
-                            '(особенно для рукописного текста) — '
-                            'рекомендуем проверять термины и формулы.',
+                            'Текст обрезан до $maxTextLength символов — этого '
+                            'хватит для качественного разбора.',
                             style: theme.textTheme.bodySmall
-                                ?.copyWith(color: theme.hintColor),
+                                ?.copyWith(color: Colors.orange.shade700),
                           ),
                         ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            // --- Фото страниц лекции ---
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.photo_library_outlined,
+                            size: 18, color: theme.colorScheme.primary),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text('Фото страниц лекции',
+                              style: theme.textTheme.titleSmall),
+                        ),
+                        if (_images.isNotEmpty)
+                          Text('${_images.length} стр.',
+                              style: theme.textTheme.bodySmall
+                                  ?.copyWith(color: theme.hintColor)),
                       ],
                     ),
+                    const SizedBox(height: 10),
+                    if (_images.isEmpty)
+                      OutlinedButton.icon(
+                        onPressed: _loading ? null : _addPhotos,
+                        icon: const Icon(Icons.add_photo_alternate_outlined),
+                        label: const Text('Выбрать фото (.jpg, .png, .webp — '
+                            'можно несколько)'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                          side:
+                              BorderSide(color: theme.colorScheme.outlineVariant),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                        ),
+                      )
+                    else ...[
+                      for (var i = 0; i < _images.length; i++)
+                        _photoTile(i, theme),
+                      const SizedBox(height: 6),
+                      OutlinedButton.icon(
+                        onPressed: _loading ? null : _addPhotos,
+                        icon: const Icon(Icons.add),
+                        label: const Text('Добавить ещё фото'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(44),
+                          side:
+                              BorderSide(color: theme.colorScheme.outlineVariant),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.info_outline,
+                              size: 14, color: theme.hintColor),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Распознавание с фото может работать неточно '
+                              '(особенно для рукописного текста) — '
+                              'рекомендуем проверять термины и формулы.',
+                              style: theme.textTheme.bodySmall
+                                  ?.copyWith(color: theme.hintColor),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
-          // --- Ручной ввод ---
-          Text('или вставьте текст вручную',
-              style:
-                  theme.textTheme.bodySmall?.copyWith(color: theme.hintColor)),
-          const SizedBox(height: 8),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-              child: TextField(
-                controller: _textController,
-                maxLines: 10,
-                minLines: 6,
-                enabled: !_loading,
-                decoration: const InputDecoration(
-                  hintText:
-                      'Вставьте сюда текст лекции, конспекта или методички...',
-                  border: InputBorder.none,
                 ),
-                onChanged: (_) => setState(() {}),
               ),
             ),
-          ),
+            const SizedBox(height: 20),
+            // --- Ручной ввод ---
+            Text('или вставьте текст вручную',
+                style:
+                    theme.textTheme.bodySmall?.copyWith(color: theme.hintColor)),
+            const SizedBox(height: 8),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                child: TextField(
+                  controller: _textController,
+                  maxLines: 10,
+                  minLines: 6,
+                  enabled: !_loading,
+                  decoration: const InputDecoration(
+                    hintText:
+                        'Вставьте сюда текст лекции, конспекта или методички...',
+                    border: InputBorder.none,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+            ),
+              const SizedBox(height: 20),
+          ],
           const SizedBox(height: 20),
           // --- Сверка фактов с интернетом (только Gemini) ---
           Card(
@@ -637,7 +739,9 @@ class _UploadScreenState extends State<UploadScreen> {
                     child: CircularProgressIndicator(
                         strokeWidth: 2, color: Colors.white))
                 : const Icon(Icons.auto_awesome),
-            label: Text(_loading ? 'Разбираю...' : 'Разобрать'),
+            label: Text(_loading
+                ? (_byTopic ? 'Составляю...' : 'Разбираю...')
+                : (_byTopic ? 'Составить лекцию' : 'Разобрать')),
           ),
         ],
       )),

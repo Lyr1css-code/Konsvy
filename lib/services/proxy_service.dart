@@ -20,6 +20,7 @@ class ProxyService {
     required int quizCount,
     List<ParseResult> images = const [],
     bool googleSearch = false,
+    String topic = '',
   }) async {
     final proxy = SettingsStore.proxyUrl.trim();
     if (proxy.isEmpty) {
@@ -30,7 +31,7 @@ class ProxyService {
         if (img.imageBytes != null && img.imageMimeType != null) img,
     ];
     final hasImage = validImages.isNotEmpty;
-    if (lectureText.trim().isEmpty && !hasImage) {
+    if (topic.trim().isEmpty && lectureText.trim().isEmpty && !hasImage) {
       throw GeminiException('Текст лекции пуст — нечего разбирать.');
     }
 
@@ -41,11 +42,12 @@ class ProxyService {
     final String? model = settings.model.trim().isNotEmpty
         ? settings.model.trim()
         : (defaultModel != provider.defaultModel ? defaultModel : null);
-    final prompt = buildLecturePrompt(
+    final prompt = buildAnalysisPrompt(
       sourceName: sourceName,
       lectureText: lectureText,
       quizCount: quizCount,
       style: settings.explainStyle,
+      topic: topic,
       imageSource: hasImage,
       grounding: googleSearch,
     );

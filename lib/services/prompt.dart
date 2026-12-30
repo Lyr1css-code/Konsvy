@@ -28,6 +28,101 @@ int targetCardCount(int textLength) {
   return 20;
 }
 
+/// Карточек для темы: материала нет, объём задаём от числа вопросов теста.
+int targetTopicCardCount(int quizCount) {
+  if (quizCount <= 5) return 8;
+  if (quizCount <= 10) return 10;
+  return 14;
+}
+
+/// Контракт ответа — одинаковый для готового материала и для темы.
+const _jsonContract = '''Ответь СТРОГО валидным JSON без markdown и пояснений, в формате:
+{
+  "title": "Краткое название темы",
+  "summary_cards": [
+    {
+      "topic": "Заголовок карточки",
+      "explanation": "Понятное и интересное объяснение с примером",
+      "takeaway": "Главная мысль в 1 предложении"
+    }
+  ],
+  "quiz": [
+    {
+      "question": "Вопрос",
+      "options": ["Вариант 1", "Вариант 2", "Вариант 3", "Вариант 4"],
+      "correct_index": 0,
+      "explanation": "Почему этот ответ правильный"
+    }
+  ]
+}''';
+
+/// Промпт для режима «по теме»: модель сама пишет материал, а затем
+/// раскладывает его в те же карточки и тест, что и при разборе конспекта.
+String buildTopicPrompt({
+  required String topic,
+  required int quizCount,
+  required ExplainStyle style,
+  bool grounding = false,
+}) {
+  final cardCount = targetTopicCardCount(quizCount);
+  return '''Ты — преподаватель, который готовит учебный материал для первокурсников.
+
+Тема: "$topic".
+
+Задача:
+1. Составь по этой теме компактную, но самодостаточную лекцию: ключевые
+   определения, основные идеи и связи между ними, 1–2 примера. Студент
+   должен понять тему, не читая ничего другого.
+2. ${_styleInstruction(style)}
+3. Ничего не выдумывай: если не уверен в точной цифре, дате или
+   формулировке — дай общепринятую трактовку без конкретных чисел.
+4. Разбей материал на карточки теории: одна карточка — одно понятие,
+   не смешивай разные темы в одной.
+5. В конце составь проверочный тест на понимание ровно из $quizCount вопросов.
+
+$_jsonContract
+
+Требования:
+- Ориентировочно $cardCount карточек теории (допустимо ±2 в зависимости
+  от объёма темы).
+- Ровно $quizCount вопросов в quiz, у каждого ровно 4 варианта ответа.
+- correct_index — целое число от 0 до 3.
+- Все тексты на русском языке.${grounding ? '''
+
+Дополнительно: у тебя включена проверка фактов через Google Search.
+Проверяй определения, даты, формулы и числовые значения с помощью
+Google Search и бери оттуда достоверные данные.''' : ''}''';
+}
+
+/// Промпт разбора: по теме (если она задана) или по готовому материалу.
+String buildAnalysisPrompt({
+  required String sourceName,
+  required String lectureText,
+  required int quizCount,
+  required ExplainStyle style,
+  String topic = '',
+  bool imageSource = false,
+  bool grounding = false,
+}) {
+  final cleanTopic = topic.trim();
+  if (cleanTopic.isNotEmpty) {
+    return buildTopicPrompt(
+      topic: cleanTopic,
+      quizCount: quizCount,
+      style: style,
+      grounding: grounding,
+    );
+  }
+  return buildLecturePrompt(
+    sourceName: sourceName,
+    lectureText: lectureText,
+    quizCount: quizCount,
+    style: style,
+    imageSource: imageSource,
+    grounding: grounding,
+  );
+}
+
 /// Общий промпт для обоих провайдеров.
 /// [imageSource] — true, когда лекция передана фотографиями страниц
 /// (inline_data): тогда текст на изображениях читает сама модель (OCR).
@@ -75,25 +170,7 @@ $sourceBlock
    строгие определения — без фактических ошибок.
 4. В конце составь проверочный тест на понимание ровно из $quizCount вопросов.
 
-Ответь СТРОГО валидным JSON без markdown и пояснений, в формате:
-{
-  "title": "Краткое название темы",
-  "summary_cards": [
-    {
-      "topic": "Заголовок карточки",
-      "explanation": "Понятное и интересное объяснение с примером",
-      "takeaway": "Главная мысль в 1 предложении"
-    }
-  ],
-  "quiz": [
-    {
-      "question": "Вопрос",
-      "options": ["Вариант 1", "Вариант 2", "Вариант 3", "Вариант 4"],
-      "correct_index": 0,
-      "explanation": "Почему этот ответ правильный"
-    }
-  ]
-}
+$_jsonContract
 
 Требования:
 - Ориентировочно $cardCount карточек теории (допустимо ±2 в зависимости от плотности материала — для длинных лекций карточек должно быть больше).

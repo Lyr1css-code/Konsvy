@@ -40,6 +40,8 @@ class GeminiService {
 
   /// Разбирает текст лекции в карточки теории + тест.
   /// [quizCount] — желаемое число вопросов (5/10/15).
+  /// [topic] — тема для режима «по теме»: материал пишет сама модель,
+  /// текст и фото в этом режиме не нужны.
   static Future<LectureResult> analyze({
     required String apiKey,
     required String model,
@@ -49,6 +51,7 @@ class GeminiService {
     required ExplainStyle style,
     List<ParseResult> images = const [],
     bool googleSearch = false,
+    String topic = '',
   }) async {
     if (apiKey.isEmpty) {
       throw GeminiException(
@@ -60,15 +63,16 @@ class GeminiService {
         if (img.imageBytes != null && img.imageMimeType != null) img,
     ];
     final hasImage = validImages.isNotEmpty;
-    if (lectureText.trim().isEmpty && !hasImage) {
+    if (topic.trim().isEmpty && lectureText.trim().isEmpty && !hasImage) {
       throw GeminiException('Текст лекции пуст — нечего разбирать.');
     }
 
-    final prompt = buildLecturePrompt(
+    final prompt = buildAnalysisPrompt(
       sourceName: sourceName,
       lectureText: lectureText,
       quizCount: quizCount,
       style: style,
+      topic: topic,
       imageSource: hasImage,
       grounding: googleSearch,
     );
