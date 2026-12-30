@@ -44,6 +44,18 @@ void main() {
       expect(result.cards.single.explanation, 'E');
     });
 
+    test('перемешивает варианты, сохраняя правильный ответ', () {
+      const json = '{"title":"Т","summary_cards":[{"topic":"a",'
+          '"explanation":"b","takeaway":"c"}],"quiz":[{"question":"q",'
+          '"options":["неверный 1","правильный","неверный 2","неверный 3"],'
+          '"correct_index":1,"explanation":"e"}]}';
+      final result = GeminiService.parseResponseBody(_body([{'text': json}]));
+      final q = result.quiz.single;
+      expect(q.options[q.correctIndex], 'правильный');
+      expect(q.options.toSet(),
+          {'неверный 1', 'правильный', 'неверный 2', 'неверный 3'});
+    });
+
     test('пустые части → сообщение с finishReason', () {
       expect(
         () => GeminiService.parseResponseBody(

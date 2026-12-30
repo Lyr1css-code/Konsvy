@@ -42,6 +42,8 @@ class GeminiService {
   /// [quizCount] — желаемое число вопросов (5/10/15).
   /// [topic] — тема для режима «по теме»: материал пишет сама модель,
   /// текст и фото в этом режиме не нужны.
+  /// [notes] — необязательные уточнения пользователя для режима «по теме».
+  /// [onStage] — сообщает текущий этап (для двухшаговой генерации).
   static Future<LectureResult> analyze({
     required String apiKey,
     required String model,
@@ -52,6 +54,8 @@ class GeminiService {
     List<ParseResult> images = const [],
     bool googleSearch = false,
     String topic = '',
+    String notes = '',
+    void Function(String stage)? onStage,
   }) async {
     if (apiKey.isEmpty) {
       throw GeminiException(
@@ -63,35 +67,92 @@ class GeminiService {
         if (img.imageBytes != null && img.imageMimeType != null) img,
     ];
     final hasImage = validImages.isNotEmpty;
-    if (topic.trim().isEmpty && lectureText.trim().isEmpty && !hasImage) {
+    final cleanTopic = topic.trim();
+    if (cleanTopic.isEmpty && lectureText.trim().isEmpty && !hasImage) {
       throw GeminiException('Текст лекции пуст — нечего разбирать.');
     }
 
-    final prompt = buildAnalysisPrompt(
-      sourceName: sourceName,
-      lectureText: lectureText,
-      quizCount: quizCount,
-      style: style,
-      topic: topic,
-      imageSource: hasImage,
-      grounding: googleSearch,
-    );
+    final uri = Uri.parse('$_baseUrl/$model:generateContent?key=$apiKey');
 
+    // Подробная лекция по теме — два запроса: карточки, затем тест.
+    // Так длинная тема не упирается в таймаут и не обрезается.
+    if (cleanTopic.isNotEmpty && isDetailedTopic(quizCount, style)) {
+      onStage?.call('Шаг 1/2: составляем лекцию…');
+      final cardsResult = await _request(
+        uri: uri,
+        prompt: buildTopicCardsPrompt(
+          topic: cleanTopic,
+          quizCount: quizCount,
+          style: style,
+          notes: notes,
+          grounding: googleSearch,
+        ),
+        googleSearch: googleSearch,
+        images: const [],
+      );
+      onStage?.call('Шаг 2/2: готовим тест…');
+      final quizResult = await _request(
+        uri: uri,
+        prompt: buildTopicQuizPrompt(
+          topic: cleanTopic,
+          cards: cardsResult.cards,
+          quizCount: quizCount,
+          style: style,
+          notes: notes,
+          grounding: googleSearch,
+        ),
+        googleSearch: googleSearch,
+        images: const [],
+      );
+      final merged = LectureResult(
+        title: cardsResult.title,
+        cards: cardsResult.cards,
+        quiz: quizResult.quiz,
+        sources: [...cardsResult.sources, ...quizResult.sources],
+      );
+      return merged.withProvider(AiProvider.gemini.id, model);
+    }
+
+    final result = await _request(
+      uri: uri,
+      prompt: buildAnalysisPrompt(
+        sourceName: sourceName,
+        lectureText: lectureText,
+        quizCount: quizCount,
+        style: style,
+        topic: topic,
+        imageSource: hasImage,
+        grounding: googleSearch,
+        notes: notes,
+      ),
+      googleSearch: googleSearch,
+      images: validImages,
+    );
+    return result.withProvider(AiProvider.gemini.id, model);
+  }
+
+  /// Один запрос generateContent. Повторяет запрос без Google Search при
+  /// 400/429 и при `MALFORMED_FUNCTION_CALL` (на каждом шаге генерации).
+  static Future<LectureResult> _request({
+    required Uri uri,
+    required String prompt,
+    required bool googleSearch,
+    required List<ParseResult> images,
+  }) async {
     // Страницы идут строго в порядке списка: текст-метка + inline_data.
     final parts = <Map<String, dynamic>>[
       {'text': prompt},
-      for (var i = 0; i < validImages.length; i++) ...[
-        {'text': 'Страница ${i + 1} из ${validImages.length}.'},
+      for (var i = 0; i < images.length; i++) ...[
+        {'text': 'Страница ${i + 1} из ${images.length}.'},
         {
           'inline_data': {
-            'mime_type': validImages[i].imageMimeType,
-            'data': base64Encode(validImages[i].imageBytes!),
+            'mime_type': images[i].imageMimeType,
+            'data': base64Encode(images[i].imageBytes!),
           }
         },
       ],
     ];
 
-    final uri = Uri.parse('$_baseUrl/$model:generateContent?key=$apiKey');
     final payload = <String, dynamic>{
       'contents': [
         {'role': 'user', 'parts': parts}
@@ -157,8 +218,7 @@ class GeminiService {
       throw _apiError(resp);
     }
 
-    return parseResponseBody(resp.body)
-        .withProvider(AiProvider.gemini.id, model);
+    return parseResponseBody(resp.body);
   }
 
   /// true, если модель не смогла совместить Google Search с JSON-ответом
@@ -213,6 +273,18 @@ class GeminiService {
       }
       if (result.cards.isEmpty && result.quiz.isEmpty) {
         throw GeminiException('Модель вернула пустой результат.');
+      }
+      // Перемешиваем варианты, чтобы правильный ответ не скапливался
+      // в одной позиции (A/B/C/D).
+      if (result.quiz.isNotEmpty) {
+        result = LectureResult(
+          title: result.title,
+          cards: result.cards,
+          quiz: shuffleQuizOptions(result.quiz),
+          sources: result.sources,
+          providerUsed: result.providerUsed,
+          modelUsed: result.modelUsed,
+        );
       }
     } catch (e) {
       if (e is GeminiException) rethrow;

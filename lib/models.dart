@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 /// Карточка теории.
 class SummaryCard {
   final String topic;
@@ -191,4 +193,29 @@ class SavedLecture {
       lastScorePercent: (json['last_score_percent'] as num?)?.toInt(),
     );
   }
+}
+
+/// Перемешивает варианты ответа в каждом вопросе, сохраняя правильный ответ.
+/// Возвращает новые вопросы; исходные не изменяются. Нужно, чтобы правильный
+/// вариант не скапливался в одной позиции (A/B/C/D).
+List<QuizQuestion> shuffleQuizOptions(List<QuizQuestion> quiz,
+    {math.Random? random}) {
+  final rnd = random ?? math.Random();
+  return [for (final q in quiz) _shuffleQuestion(q, rnd)];
+}
+
+QuizQuestion _shuffleQuestion(QuizQuestion q, math.Random rnd) {
+  if (q.options.length < 2 ||
+      q.correctIndex < 0 ||
+      q.correctIndex >= q.options.length) {
+    return q;
+  }
+  final order = List<int>.generate(q.options.length, (i) => i)..shuffle(rnd);
+  final options = [for (final i in order) q.options[i]];
+  return QuizQuestion(
+    question: q.question,
+    options: options,
+    correctIndex: order.indexOf(q.correctIndex),
+    explanation: q.explanation,
+  );
 }

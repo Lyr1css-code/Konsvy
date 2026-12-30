@@ -16,6 +16,8 @@ class AiService {
     List<ParseResult> images = const [],
     bool googleSearch = false,
     String topic = '',
+    String notes = '',
+    void Function(String stage)? onStage,
   }) {
     // 1. Пользовательский ключ — прямой запрос.
     if (settings.apiKey.trim().isNotEmpty) {
@@ -25,7 +27,9 @@ class AiService {
           quizCount: quizCount,
           images: images,
           googleSearch: googleSearch,
-          topic: topic);
+          topic: topic,
+          notes: notes,
+          onStage: onStage);
     }
     // 2. Прокси-воркер — ключ живёт на сервере.
     if (SettingsStore.useProxy(settings)) {
@@ -37,6 +41,8 @@ class AiService {
         images: images,
         googleSearch: googleSearch,
         topic: topic,
+        notes: notes,
+        onStage: onStage,
       );
     }
     // 3. Встроенный ключ из --dart-define.
@@ -46,7 +52,9 @@ class AiService {
         quizCount: quizCount,
         images: images,
         googleSearch: googleSearch,
-        topic: topic);
+        topic: topic,
+        notes: notes,
+        onStage: onStage);
   }
 
   static Future<LectureResult> _direct(
@@ -58,6 +66,8 @@ class AiService {
     required List<ParseResult> images,
     required bool googleSearch,
     required String topic,
+    required String notes,
+    void Function(String stage)? onStage,
   }) {
     final model = SettingsStore.effectiveModel(settings);
     switch (settings.provider) {
@@ -72,6 +82,8 @@ class AiService {
           images: images,
           googleSearch: googleSearch,
           topic: topic,
+          notes: notes,
+          onStage: onStage,
         );
     }
   }

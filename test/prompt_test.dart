@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lecture_tutor/models.dart';
 import 'package:lecture_tutor/services/prompt.dart';
 import 'package:lecture_tutor/storage.dart';
 
@@ -81,6 +82,88 @@ void main() {
 
       expect(prompt, contains('развёрнуто и структурно'));
       expect(prompt, isNot(contains('2–4 коротких предложения')));
+    });
+  });
+
+  group('isDetailedTopic', () {
+    test('10/15 вопросов или стиль «экзамен» — подробно', () {
+      expect(isDetailedTopic(5, ExplainStyle.simple), isFalse);
+      expect(isDetailedTopic(10, ExplainStyle.simple), isTrue);
+      expect(isDetailedTopic(15, ExplainStyle.simple), isTrue);
+      expect(isDetailedTopic(5, ExplainStyle.exam), isTrue);
+    });
+  });
+
+  group('уточнения пользователя', () {
+    test('включаются в промпт режима «по теме»', () {
+      final prompt = buildTopicPrompt(
+        topic: 'фотосинтез',
+        quizCount: 10,
+        style: ExplainStyle.simple,
+        notes: 'упор на даты',
+      );
+
+      expect(prompt, contains('Пожелания пользователя'));
+      expect(prompt, contains('упор на даты'));
+    });
+
+    test('без уточнений блок не добавляется', () {
+      final prompt = buildTopicPrompt(
+        topic: 'фотосинтез',
+        quizCount: 5,
+        style: ExplainStyle.simple,
+      );
+
+      expect(prompt, isNot(contains('Пожелания пользователя')));
+    });
+  });
+
+  group('двухшаговые промпты', () {
+    test('шаг 1 просит только карточки', () {
+      final prompt = buildTopicCardsPrompt(
+        topic: 'фотосинтез',
+        quizCount: 15,
+        style: ExplainStyle.simple,
+      );
+
+      expect(prompt, contains('шаг 1 из 2'));
+      expect(prompt, contains('НЕ составляй тест'));
+      expect(prompt, contains('"summary_cards"'));
+      expect(prompt, isNot(contains('"quiz"')));
+    });
+
+    test('шаг 2 строит тест по готовым карточкам', () {
+      final prompt = buildTopicQuizPrompt(
+        topic: 'фотосинтез',
+        cards: const [
+          SummaryCard(
+            topic: 'Хлорофилл',
+            explanation: 'Пигмент',
+            takeaway: 'Ловит свет',
+          ),
+        ],
+        quizCount: 15,
+        style: ExplainStyle.simple,
+      );
+
+      expect(prompt, contains('шаг 2 из 2'));
+      expect(prompt, contains('Хлорофилл'));
+      expect(prompt, contains('Ровно 15 вопросов'));
+      expect(prompt, contains('правдоподобные дистракторы'));
+    });
+  });
+
+  group('качество теста', () {
+    test('промпт «по теме» содержит правила теста', () {
+      final prompt = buildTopicPrompt(
+        topic: 'фотосинтез',
+        quizCount: 10,
+        style: ExplainStyle.simple,
+      );
+
+      expect(prompt, contains('правдоподобные дистракторы'));
+      expect(prompt, contains('A/B/C/D'));
+      expect(prompt, contains('причинно-следственные'));
     });
   });
 
