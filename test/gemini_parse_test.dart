@@ -98,6 +98,61 @@ void main() {
     });
   });
 
+  group('parseTopicPlanBody', () {
+    test('разбирает заголовок и названия карточек', () {
+      final plan = GeminiService.parseTopicPlanBody(_body([
+        {'text': '{"title":"Фотосинтез","cards":["Хлорофилл","Световая фаза"]}'}
+      ]));
+
+      expect(plan.title, 'Фотосинтез');
+      expect(plan.cardTitles, ['Хлорофилл', 'Световая фаза']);
+    });
+
+    test('принимает карточки-объекты с полем topic', () {
+      final plan = GeminiService.parseTopicPlanBody(_body([
+        {'text': '{"title":"T","cards":[{"topic":"A"},{"topic":"B"}]}'}
+      ]));
+
+      expect(plan.cardTitles, ['A', 'B']);
+    });
+
+    test('снимает markdown-обёртку', () {
+      final plan = GeminiService.parseTopicPlanBody(_body([
+        {'text': '```json\n{"title":"T","cards":["A"]}\n```'}
+      ]));
+
+      expect(plan.cardTitles, ['A']);
+    });
+
+    test('пустой план → понятная ошибка', () {
+      expect(
+        () => GeminiService.parseTopicPlanBody(
+            _body([{'text': '{"title":"T","cards":[]}'}])),
+        throwsA(isA<GeminiException>()
+            .having((e) => e.message, 'message', contains('план'))),
+      );
+    });
+  });
+
+  group('isTransientStatus', () {
+    test('502/503/504/520/522/524/429 — временные, повторяем', () {
+      for (final code in [429, 502, 503, 504, 520, 522, 524]) {
+        expect(GeminiService.isTransientStatus(code), isTrue, reason: '$code');
+      }
+    });
+
+    test('200/400/401/403/404 — не временные', () {
+      for (final code in [200, 400, 401, 403, 404]) {
+        expect(GeminiService.isTransientStatus(code), isFalse,
+            reason: '$code');
+      }
+    });
+
+    test('до 2 повторов с паузами 1.5 с и 3 с', () {
+      expect(GeminiService.maxTransientRetries, 2);
+    });
+  });
+
   group('cleanJsonResponse', () {
     test('слипшийся забор ```json{...}```', () {
       expect(cleanJsonResponse('```json{"a":1}```'), '{"a":1}');

@@ -119,6 +119,35 @@ void main() {
   });
 
   group('двухшаговые промпты', () {
+    test('шаг план просит только заголовки карточек', () {
+      final prompt = buildTopicPlanPrompt(
+        topic: 'фотосинтез',
+        quizCount: 15,
+        style: ExplainStyle.simple,
+      );
+
+      expect(prompt, contains('шаг 1 из 3'));
+      expect(prompt, contains('"cards"'));
+      expect(prompt, isNot(contains('"summary_cards"')));
+    });
+
+    test('порция карточек содержит только свои заголовки и уточнения', () {
+      final prompt = buildTopicCardsBatchPrompt(
+        topic: 'фотосинтез',
+        lectureTitle: 'Фотосинтез',
+        cardTitles: const ['Хлорофилл', 'Световая фаза', 'Тёмновая фаза'],
+        style: ExplainStyle.simple,
+        notes: 'упор на даты',
+      );
+
+      expect(prompt, contains('шаг 2 из 3'));
+      expect(prompt, contains('Ровно 3 карточек'));
+      expect(prompt, contains('1. Хлорофилл'));
+      expect(prompt, contains('3. Тёмновая фаза'));
+      expect(prompt, contains('упор на даты'));
+      expect(prompt, isNot(contains('"quiz"')));
+    });
+
     test('шаг 1 просит только карточки', () {
       final prompt = buildTopicCardsPrompt(
         topic: 'фотосинтез',
