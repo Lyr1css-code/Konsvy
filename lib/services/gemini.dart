@@ -9,6 +9,10 @@ import 'file_parser.dart';
 import 'net_errors.dart';
 import 'prompt.dart';
 
+/// Таймаут одного запроса к Gemini или прокси-воркеру. Подробные лекции
+/// по теме могут генерироваться долго, поэтому ждём до 5 минут.
+const Duration aiRequestTimeout = Duration(seconds: 300);
+
 class GeminiException implements Exception {
   final String message;
   final bool isNetwork;
@@ -179,11 +183,11 @@ class GeminiService {
               headers: {'Content-Type': 'application/json'},
               body: jsonEncode(currentPayload),
             )
-            .timeout(const Duration(seconds: 120));
+            .timeout(aiRequestTimeout);
       } on TimeoutException {
         throw GeminiException(
-            'Сервер не ответил за 120 секунд. Возможно, лекция слишком '
-            'большая — попробуйте файл покороче.',
+            'Сервер не ответил вовремя (${aiRequestTimeout.inSeconds} сек). '
+            'Возможно, лекция слишком большая — попробуйте файл покороче.',
             isNetwork: true);
       } on http.ClientException catch (e) {
         throw GeminiException(
