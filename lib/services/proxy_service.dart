@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../models.dart';
 import '../storage.dart';
 import 'file_parser.dart';
+import 'batching.dart';
 import 'gemini.dart';
 import 'net_errors.dart';
 import 'prompt.dart';
@@ -72,8 +73,9 @@ class ProxyService {
     String? modelUsed;
 
     // Один запрос через воркер: повтор без tools при 400/429 и
-    // MALFORMED_FUNCTION_CALL, затем разбор ответа.
-    Future<LectureResult> request(
+    // MALFORMED_FUNCTION_CALL, автоповтор при временных сбоях прокси/сети.
+    // Возвращает сырое тело ответа (200).
+    Future<String> request(
       String prompt, {
       required bool googleSearch,
     }) async {
@@ -98,18 +100,38 @@ class ProxyService {
         ];
       }
 
-      http.Response resp;
       var currentUpstream = upstreamBody;
+      var retries = 0;
       while (true) {
+        http.Response resp;
         try {
           resp = await send(currentUpstream);
         } on TimeoutException {
+          if (retries < GeminiService.maxTransientRetries) {
+            await Future.delayed(
+                GeminiService.transientRetryDelays[retries++]);
+            continue;
+          }
           throw GeminiException(
               'Сервер не ответил вовремя (${aiRequestTimeout.inSeconds} сек). '
               'Возможно, лекция слишком большая — попробуйте файл покороче.',
               isNetwork: true);
+        } on http.ClientException catch (e) {
+          if (retries < GeminiService.maxTransientRetries) {
+            await Future.delayed(
+                GeminiService.transientRetryDelays[retries++]);
+            continue;
+          }
+          throw GeminiException('Ошибка соединения: ${e.message}. '
+              'Проверьте интернет и попробуйте ещё раз.',
+              isNetwork: true);
         } catch (e) {
           if (isSocketError(e)) {
+            if (retries < GeminiService.maxTransientRetries) {
+              await Future.delayed(
+                  GeminiService.transientRetryDelays[retries++]);
+              continue;
+            }
             throw GeminiException(
                 'Нет соединения с интернетом. Проверьте сеть и попробуйте '
                 'ещё раз.',
@@ -129,66 +151,73 @@ class ProxyService {
           currentUpstream = Map.of(currentUpstream)..remove('tools');
           continue;
         }
-        break;
-      }
 
-      Map<String, dynamic>? data;
-      try {
-        final decoded = jsonDecode(resp.body);
-        if (decoded is Map<String, dynamic>) data = decoded;
-      } catch (_) {}
-      final code = data?['code']?.toString();
-      final alternatives = [
-        for (final a in (data?['alternatives'] as List?) ?? const []) '$a',
-      ];
-
-      if (resp.statusCode != 200) {
-        if (resp.statusCode == 429 ||
-            code == 'RATE_LIMIT' ||
-            resp.body.contains('RESOURCE_EXHAUSTED')) {
-          throw GeminiService.rateLimitMessage(
-              statusCode: resp.statusCode,
-              body: resp.body,
-              retryAfter: resp.headers['retry-after'] ??
-                  data?['retry_after']?.toString(),
-              apiName: '${provider.label} API',
-              alternatives: alternatives);
+        // Временный сбой Cloudflare/прокси (502/503/504/520/522/524, 429) —
+        // повторяем с паузой, чтобы длинная генерация не падала сразу.
+        if (GeminiService.isTransientStatus(resp.statusCode) &&
+            retries < GeminiService.maxTransientRetries) {
+          await Future.delayed(GeminiService.transientRetryDelays[retries++]);
+          continue;
         }
-        if (code == 'PROVIDER_NOT_CONFIGURED') {
+
+        Map<String, dynamic>? data;
+        try {
+          final decoded = jsonDecode(resp.body);
+          if (decoded is Map<String, dynamic>) data = decoded;
+        } catch (_) {}
+        final code = data?['code']?.toString();
+        final alternatives = [
+          for (final a in (data?['alternatives'] as List?) ?? const []) '$a',
+        ];
+
+        if (resp.statusCode != 200) {
+          if (resp.statusCode == 429 ||
+              code == 'RATE_LIMIT' ||
+              resp.body.contains('RESOURCE_EXHAUSTED')) {
+            throw GeminiService.rateLimitMessage(
+                statusCode: resp.statusCode,
+                body: resp.body,
+                retryAfter: resp.headers['retry-after'] ??
+                    data?['retry_after']?.toString(),
+                apiName: '${provider.label} API',
+                alternatives: alternatives);
+          }
+          if (code == 'PROVIDER_NOT_CONFIGURED') {
+            throw GeminiException(
+                '${provider.label} сейчас недоступен на сервере Konsvy.',
+                isUnavailable: true,
+                alternatives: alternatives);
+          }
+          final err = data?['error'];
+          final detail = (err is Map
+                  ? (err['message'] ?? err['status'] ?? '')
+                  : (err ?? data?['message'] ?? ''))
+              .toString()
+              .trim();
+          if (detail.isNotEmpty) {
+            // Реальная причина от воркера или Gemini понятнее общего текста.
+            throw GeminiException(detail);
+          }
           throw GeminiException(
-              '${provider.label} сейчас недоступен на сервере Konsvy.',
-              isUnavailable: true,
-              alternatives: alternatives);
+              'Ошибка прокси-сервера (${resp.statusCode}). Попробуйте позже.');
         }
-        final err = data?['error'];
-        final detail = (err is Map
-                ? (err['message'] ?? err['status'] ?? '')
-                : (err ?? data?['message'] ?? ''))
-            .toString()
-            .trim();
-        if (detail.isNotEmpty) {
-          // Реальная причина от воркера или Gemini понятнее общего текста.
-          throw GeminiException(detail);
-        }
-        throw GeminiException('Ошибка прокси-сервера (${resp.statusCode}). '
-            'Попробуйте позже.');
-      }
 
-      providerUsed =
-          data?['provider_used']?.toString() ?? resp.headers['x-provider-used'];
-      modelUsed = data?['model_used']?.toString();
-      // Ответ воркера — «сырой» ответ апстрим-API (+ provider_used/model_used).
-      return GeminiService.parseResponseBody(resp.body);
+        providerUsed = data?['provider_used']?.toString() ??
+            resp.headers['x-provider-used'];
+        modelUsed = data?['model_used']?.toString();
+        return resp.body;
+      }
     }
 
     final cleanTopic = topic.trim();
     final style = settings.explainStyle;
     LectureResult result;
-    // Подробная лекция по теме — два запроса: карточки, затем тест.
+    // Подробная лекция по теме — порциями: план → карточки (3–4 за запрос) →
+    // тест. Одиночный запрос дольше ~100 с обрывается на Cloudflare.
     if (cleanTopic.isNotEmpty && isDetailedTopic(quizCount, style)) {
-      onStage?.call('Шаг 1/2: составляем лекцию…');
-      final cards = await request(
-        buildTopicCardsPrompt(
+      onStage?.call('Составляем план…');
+      final plan = GeminiService.parseTopicPlanBody(await request(
+        buildTopicPlanPrompt(
           topic: cleanTopic,
           quizCount: quizCount,
           style: style,
@@ -196,27 +225,49 @@ class ProxyService {
           grounding: googleSearch,
         ),
         googleSearch: googleSearch,
-      );
-      onStage?.call('Шаг 2/2: готовим тест…');
-      final quiz = await request(
+      ));
+
+      final batches = chunkEvenly(plan.cardTitles);
+      final cards = <SummaryCard>[];
+      final sources = <String>[];
+      for (var i = 0; i < batches.length; i++) {
+        onStage?.call('Пишем карточки (${i + 1}/${batches.length})…');
+        final part = GeminiService.parseResponseBody(await request(
+          buildTopicCardsBatchPrompt(
+            topic: cleanTopic,
+            lectureTitle: plan.title,
+            cardTitles: batches[i],
+            style: style,
+            notes: notes,
+            grounding: googleSearch,
+          ),
+          googleSearch: googleSearch,
+        ));
+        cards.addAll(part.cards);
+        sources.addAll(part.sources);
+      }
+
+      onStage?.call('Готовим тест…');
+      final quizResult = GeminiService.parseResponseBody(await request(
         buildTopicQuizPrompt(
           topic: cleanTopic,
-          cards: cards.cards,
+          cards: cards,
           quizCount: quizCount,
           style: style,
           notes: notes,
           grounding: googleSearch,
         ),
         googleSearch: googleSearch,
-      );
+      ));
+
       result = LectureResult(
-        title: cards.title,
-        cards: cards.cards,
-        quiz: quiz.quiz,
-        sources: [...cards.sources, ...quiz.sources],
+        title: plan.title,
+        cards: cards,
+        quiz: quizResult.quiz,
+        sources: [...sources, ...quizResult.sources],
       );
     } else {
-      result = await request(
+      result = GeminiService.parseResponseBody(await request(
         buildAnalysisPrompt(
           sourceName: sourceName,
           lectureText: lectureText,
@@ -228,7 +279,7 @@ class ProxyService {
           notes: notes,
         ),
         googleSearch: googleSearch,
-      );
+      ));
     }
 
     return result.withProvider(providerUsed ?? provider.id, modelUsed ?? model);

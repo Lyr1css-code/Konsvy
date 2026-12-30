@@ -7,6 +7,7 @@ import '../models.dart';
 import '../storage.dart';
 import 'file_parser.dart';
 import 'net_errors.dart';
+import 'batching.dart';
 import 'prompt.dart';
 
 /// Таймаут одного запроса к Gemini или прокси-воркеру. Подробные лекции
@@ -47,7 +48,7 @@ class GeminiService {
   /// [topic] — тема для режима «по теме»: материал пишет сама модель,
   /// текст и фото в этом режиме не нужны.
   /// [notes] — необязательные уточнения пользователя для режима «по теме».
-  /// [onStage] — сообщает текущий этап (для двухшаговой генерации).
+  /// [onStage] — сообщает текущий этап (для пошаговой генерации).
   static Future<LectureResult> analyze({
     required String apiKey,
     required String model,
@@ -78,13 +79,14 @@ class GeminiService {
 
     final uri = Uri.parse('$_baseUrl/$model:generateContent?key=$apiKey');
 
-    // Подробная лекция по теме — два запроса: карточки, затем тест.
-    // Так длинная тема не упирается в таймаут и не обрезается.
+    // Подробная лекция по теме — порциями: план → карточки (3–4 за запрос) →
+    // тест. Прокси Cloudflare обрывает одиночный запрос дольше ~100 с, поэтому
+    // 9–12 подробных карточек одним запросом не проходят.
     if (cleanTopic.isNotEmpty && isDetailedTopic(quizCount, style)) {
-      onStage?.call('Шаг 1/2: составляем лекцию…');
-      final cardsResult = await _request(
+      onStage?.call('Составляем план…');
+      final plan = parseTopicPlanBody(await _send(
         uri: uri,
-        prompt: buildTopicCardsPrompt(
+        prompt: buildTopicPlanPrompt(
           topic: cleanTopic,
           quizCount: quizCount,
           style: style,
@@ -93,13 +95,36 @@ class GeminiService {
         ),
         googleSearch: googleSearch,
         images: const [],
-      );
-      onStage?.call('Шаг 2/2: готовим тест…');
-      final quizResult = await _request(
+      ));
+
+      final batches = chunkEvenly(plan.cardTitles);
+      final cards = <SummaryCard>[];
+      final sources = <String>[];
+      for (var i = 0; i < batches.length; i++) {
+        onStage?.call('Пишем карточки (${i + 1}/${batches.length})…');
+        final part = parseResponseBody(await _send(
+          uri: uri,
+          prompt: buildTopicCardsBatchPrompt(
+            topic: cleanTopic,
+            lectureTitle: plan.title,
+            cardTitles: batches[i],
+            style: style,
+            notes: notes,
+            grounding: googleSearch,
+          ),
+          googleSearch: googleSearch,
+          images: const [],
+        ));
+        cards.addAll(part.cards);
+        sources.addAll(part.sources);
+      }
+
+      onStage?.call('Готовим тест…');
+      final quizResult = parseResponseBody(await _send(
         uri: uri,
         prompt: buildTopicQuizPrompt(
           topic: cleanTopic,
-          cards: cardsResult.cards,
+          cards: cards,
           quizCount: quizCount,
           style: style,
           notes: notes,
@@ -107,17 +132,18 @@ class GeminiService {
         ),
         googleSearch: googleSearch,
         images: const [],
-      );
+      ));
+
       final merged = LectureResult(
-        title: cardsResult.title,
-        cards: cardsResult.cards,
+        title: plan.title,
+        cards: cards,
         quiz: quizResult.quiz,
-        sources: [...cardsResult.sources, ...quizResult.sources],
+        sources: [...sources, ...quizResult.sources],
       );
       return merged.withProvider(AiProvider.gemini.id, model);
     }
 
-    final result = await _request(
+    final result = parseResponseBody(await _send(
       uri: uri,
       prompt: buildAnalysisPrompt(
         sourceName: sourceName,
@@ -131,13 +157,28 @@ class GeminiService {
       ),
       googleSearch: googleSearch,
       images: validImages,
-    );
+    ));
     return result.withProvider(AiProvider.gemini.id, model);
   }
 
-  /// Один запрос generateContent. Повторяет запрос без Google Search при
-  /// 400/429 и при `MALFORMED_FUNCTION_CALL` (на каждом шаге генерации).
-  static Future<LectureResult> _request({
+  /// Максимум повторов при временных сбоях прокси/сети.
+  static const int maxTransientRetries = 2;
+
+  /// Паузы между повторами: 1.5 с, затем 3 с.
+  static const List<Duration> transientRetryDelays = [
+    Duration(milliseconds: 1500),
+    Duration(seconds: 3),
+  ];
+
+  /// Временные ошибки прокси/сервера, при которых запрос имеет смысл
+  /// повторить (Cloudflare: 502/503/504/520/522/524, плюс лимит 429).
+  static bool isTransientStatus(int statusCode) =>
+      const {429, 502, 503, 504, 520, 522, 524}.contains(statusCode);
+
+  /// Один запрос generateContent с повтором без Google Search при
+  /// 400/429/`MALFORMED_FUNCTION_CALL` и автоповтором при временных сбоях.
+  /// Возвращает сырое тело ответа (200).
+  static Future<String> _send({
     required Uri uri,
     required String prompt,
     required bool googleSearch,
@@ -173,9 +214,10 @@ class GeminiService {
       ];
     }
 
-    http.Response resp;
     var currentPayload = payload;
+    var retries = 0;
     while (true) {
+      http.Response resp;
       try {
         resp = await http
             .post(
@@ -185,17 +227,29 @@ class GeminiService {
             )
             .timeout(aiRequestTimeout);
       } on TimeoutException {
+        if (retries < maxTransientRetries) {
+          await Future.delayed(transientRetryDelays[retries++]);
+          continue;
+        }
         throw GeminiException(
             'Сервер не ответил вовремя (${aiRequestTimeout.inSeconds} сек). '
             'Возможно, лекция слишком большая — попробуйте файл покороче.',
             isNetwork: true);
       } on http.ClientException catch (e) {
+        if (retries < maxTransientRetries) {
+          await Future.delayed(transientRetryDelays[retries++]);
+          continue;
+        }
         throw GeminiException(
             'Ошибка соединения: ${e.message}. Проверьте интернет и '
             'попробуйте ещё раз.',
             isNetwork: true);
       } catch (e) {
         if (isSocketError(e)) {
+          if (retries < maxTransientRetries) {
+            await Future.delayed(transientRetryDelays[retries++]);
+            continue;
+          }
           throw GeminiException(
               'Нет соединения с интернетом. Проверьте Wi-Fi/мобильную сеть '
               'и попробуйте ещё раз.',
@@ -215,14 +269,19 @@ class GeminiService {
         currentPayload = Map.of(currentPayload)..remove('tools');
         continue;
       }
-      break;
-    }
 
-    if (resp.statusCode != 200) {
-      throw _apiError(resp);
-    }
+      // Временный сбой прокси/сервера — повторяем с паузой.
+      if (isTransientStatus(resp.statusCode) &&
+          retries < maxTransientRetries) {
+        await Future.delayed(transientRetryDelays[retries++]);
+        continue;
+      }
 
-    return parseResponseBody(resp.body);
+      if (resp.statusCode != 200) {
+        throw _apiError(resp);
+      }
+      return resp.body;
+    }
   }
 
   /// true, если модель не смогла совместить Google Search с JSON-ответом
@@ -234,33 +293,9 @@ class GeminiService {
   /// Разбирает JSON-тело ответа Gemini generateContent.
   /// Используется и прямыми запросами, и через прокси-воркер.
   static LectureResult parseResponseBody(String body) {
-    String rawText;
-    final sources = <String>[];
-    try {
-      final data = jsonDecode(body) as Map<String, dynamic>;
-      // Ошибка сервера тоже приходит JSON-ом — показываем её текст как есть.
-      final apiError = data['error'];
-      if (apiError != null) {
-        throw GeminiException(_errorMessage(apiError));
-      }
-      final candidates = (data['candidates'] as List?) ?? const [];
-      final first = candidates.isEmpty ? null : candidates.first;
-      final candidate = first is Map ? first : null;
-      if (candidate != null) {
-        sources.addAll(_extractSources(candidate['groundingMetadata']));
-      }
-      rawText = _joinTextParts(candidate?['content']);
-      if (rawText.trim().isEmpty) {
-        throw GeminiException(_emptyResponseMessage(
-          finishReason: candidate?['finishReason']?.toString(),
-          blockReason:
-              (data['promptFeedback'] as Map?)?['blockReason']?.toString(),
-        ));
-      }
-    } catch (e) {
-      if (e is GeminiException) rethrow;
-      throw GeminiException('Не удалось разобрать ответ сервера: $e');
-    }
+    final extracted = _extractText(body);
+    final rawText = extracted.text;
+    final sources = extracted.sources;
 
     LectureResult result;
     try {
@@ -296,6 +331,70 @@ class GeminiService {
           '(${_shortError(e)}). Попробуйте ещё раз.');
     }
     return result;
+  }
+
+  /// Достаёт текст ответа и источники из тела generateContent.
+  static ({String text, List<String> sources}) _extractText(String body) {
+    final sources = <String>[];
+    String rawText;
+    try {
+      final data = jsonDecode(body) as Map<String, dynamic>;
+      // Ошибка сервера тоже приходит JSON-ом — показываем её текст как есть.
+      final apiError = data['error'];
+      if (apiError != null) {
+        throw GeminiException(_errorMessage(apiError));
+      }
+      final candidates = (data['candidates'] as List?) ?? const [];
+      final first = candidates.isEmpty ? null : candidates.first;
+      final candidate = first is Map ? first : null;
+      if (candidate != null) {
+        sources.addAll(_extractSources(candidate['groundingMetadata']));
+      }
+      rawText = _joinTextParts(candidate?['content']);
+      if (rawText.trim().isEmpty) {
+        throw GeminiException(_emptyResponseMessage(
+          finishReason: candidate?['finishReason']?.toString(),
+          blockReason:
+              (data['promptFeedback'] as Map?)?['blockReason']?.toString(),
+        ));
+      }
+    } catch (e) {
+      if (e is GeminiException) rethrow;
+      throw GeminiException('Не удалось разобрать ответ сервера: $e');
+    }
+    return (text: rawText, sources: sources);
+  }
+
+  /// Разбирает шаг «план»: заголовок лекции и короткие названия карточек.
+  static TopicPlan parseTopicPlanBody(String body) {
+    final extracted = _extractText(body);
+    try {
+      final jsonText = cleanJsonResponse(extracted.text);
+      final parsed = jsonDecode(jsonText) as Map<String, dynamic>;
+      final title =
+          (parsed['title'] ?? parsed['topic'] ?? '').toString().trim();
+      final rawCards =
+          (parsed['cards'] ?? parsed['summary_cards']) as List? ?? const [];
+      final titles = <String>[];
+      for (final item in rawCards) {
+        final value = item is Map
+            ? (item['topic'] ?? item['title'] ?? '').toString()
+            : item.toString();
+        final clean = value.trim();
+        if (clean.isNotEmpty) titles.add(clean);
+      }
+      if (titles.isEmpty) {
+        throw GeminiException('Модель не предложила план карточек.');
+      }
+      return TopicPlan(
+        title: title.isEmpty ? 'Лекция по теме' : title,
+        cardTitles: titles,
+      );
+    } catch (e) {
+      if (e is GeminiException) rethrow;
+      throw GeminiException('Gemini вернул план в неожиданном формате '
+          '(${_shortError(e)}). Попробуйте ещё раз.');
+    }
   }
 
   /// Текст ошибки из JSON-ответа: `{error: {message, status}}` или строка.

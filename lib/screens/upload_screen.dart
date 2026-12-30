@@ -47,8 +47,8 @@ class _UploadScreenState extends State<UploadScreen> {
 
   List<String> get _statusSteps => _byTopic
       ? const [
-          'Составляем лекцию по теме…',
-          'Выделяем главную теорию…',
+          'Составляем план…',
+          'Пишем карточки…',
           'Готовим тест…',
         ]
       : const [
